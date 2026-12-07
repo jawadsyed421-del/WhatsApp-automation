@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Set up an assistant to answer customer questions on WhatsApp.">
+<title>Replyloom — WhatsApp replies for your business</title>
+<link rel="stylesheet" href="/styles.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="header wrap">
+  <a class="brand" href="/" aria-label="Replyloom home"><span class="brand-mark" aria-hidden="true">≋</span>replyloom<span class="brand-dot">.</span></a>
+  <nav aria-label="Main navigation"><a href="#how">How it works</a><a href="#demo">Live demo</a></nav>
+  <div class="account-nav"><a class="button outline" href="#signin" id="nav-signin">Sign in</a><a class="button primary" href="#signup" id="nav-signup">Sign up</a><a class="button primary" href="#setup" id="nav-workspace" hidden>Workspace</a></div>
+</header>
+<main>
+  <div class="demo-scroll" id="demo-scroll">
+  <section class="hero wrap">
+    <div class="intro">
+      <p class="kicker"><span class="dot"></span> WhatsApp automation for small businesses</p>
+      <h1>Good business<br>keeps talking.</h1>
+      <p class="lede">Answer product questions, share checkout links, and keep customer conversations moving on WhatsApp, even after you close.</p>
+      <div class="actions"><a class="button primary" id="hero-setup" href="#signup">Set up my assistant <span aria-hidden="true">↗</span></a><a class="button outline" href="#demo">Try the demo</a></div>
+    </div>
+    <div class="stage" id="demo">
+      <aside class="demo-inbox" aria-label="Demo conversation progress">
+        <div class="inbox-title"><span class="brand-mark" aria-hidden="true">≋</span> Shop inbox</div>
+        <p>Sample conversation</p>
+        <ol id="demo-progress">
+          <li aria-current="step">Product inquiry</li>
+          <li>Delivery question</li>
+          <li>Checkout link</li>
+        </ol>
+      </aside>
+      <div class="phone">
+        <div class="phone-top"><span class="avatar">F</span><div><strong>Field Supply</strong><small>Shop assistant</small></div><span class="online">Demo</span></div>
+        <div class="chat" id="chat" role="log" aria-label="Sample conversation" tabindex="0"></div>
+        <div class="phone-controls">
+          <button type="button" id="next">Ask about delivery <span aria-hidden="true">→</span></button>
+          <button type="button" id="replay" aria-label="Restart conversation">↻</button>
+        </div>
+        <div class="demo-meter" aria-hidden="true"></div>
+      </div>
+    </div>
+  </section>
+  </div>
+  <section id="how" class="steps wrap">
+    <div><p class="kicker">How it works</p><h2>From catalog<br>to conversation.</h2></div>
+    <ol>
+      <li><strong>Tell us about your business</strong><p>Add your brand, products, and the answers customers need most.</p></li>
+      <li><strong>Try a customer question</strong><p>See which facts the assistant uses and when it asks your team to step in.</p></li>
+      <li><strong>Connect your WhatsApp number</strong><p>Once your answers are ready, connect your business number to start replying.</p></li>
+    </ol>
+  </section>
+  <section id="setup" class="workspace">
+    <div class="wrap setup-grid">
+      <div>
+        <p class="kicker"><span class="dot"></span> Your Replyloom workspace</p>
+        <h2 id="workspace-title">Make it yours.</h2>
+        <p id="workspace-intro">Create an account to save your business details, upload products, and test customer replies.</p>
+      </div>
+      <div id="auth" class="panel">
+        <div class="auth-switch" aria-label="Account actions">
+          <a class="button outline" href="#signup" id="choose-signup">Sign up</a>
+          <a class="button outline" href="#signin" id="choose-signin">Sign in</a>
+        </div>
+        <h3 id="auth-title">Create your account</h3>
+        <form id="auth-form">
+          <label id="auth-business">Business name <input name="business" autocomplete="organization" maxlength="80" required></label>
+          <label>Email <input type="email" name="email" autocomplete="email" maxlength="254" required></label>
+          <label>Password <input type="password" name="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+          <button class="button primary" id="auth-submit">Create account</button>
+          <p id="auth-status" role="status"></p>
+        </form>
+      </div>
+      <div id="owner" class="owner-stack" hidden>
+        <div class="owner-bar"><span id="owner-email"></span><button class="button outline" type="button" id="signout">Sign out</button></div>
+        <p id="account-status" role="status"></p>
+        <div class="panel" id="whatsapp">
+          <h3>Connect WhatsApp</h3>
+          <p>Add your business number to WhatsApp Cloud API in your Meta account, then enter the credentials from WhatsApp API Setup.</p>
+          <form id="whatsapp-form">
+            <label>Meta Phone Number ID <input name="phone" inputmode="numeric" pattern="[0-9]{5,30}" maxlength="30" required></label>
+            <label>Meta access token <input name="token" type="password" autocomplete="off" maxlength="4096" required></label>
+            <button class="button primary">Verify and save</button>
+            <button class="button outline" type="button" id="disconnect-whatsapp" hidden>Disconnect</button>
+          </form>
+          <p id="whatsapp-state" class="connection"></p>
+          <p id="whatsapp-status" role="status"></p>
+        </div>
+        <div class="panel">
+          <h3>Business details</h3>
+          <form id="profile">
+            <label>Business name <input name="business" maxlength="80" required></label>
+            <label>What does your business do? <textarea name="brief" maxlength="400"></textarea></label>
+            <div class="fields"><label>Featured product <input name="product" maxlength="80"></label><label>Featured price with currency <input name="price" maxlength="40"></label></div>
+            <label>Delivery or pickup details <input name="delivery" maxlength="200"></label>
+            <button class="button primary">Save business details</button>
+            <p id="saved" role="status"></p>
+          </form>
+        </div>
+        <div class="panel">
+          <h3>Product catalog</h3>
+          <p>Upload a CSV to replace your current catalog. Include HTTPS photo and checkout links so customers can see and pay for a product.</p>
+          <div class="catalog-tools"><button type="button" class="button outline" id="download-template">Download CSV template</button></div>
+          <form id="catalog">
+            <label>Catalog file (.csv, up to 1 MB) <input name="file" type="file" accept=".csv,text/csv" required></label>
+            <button class="button primary">Upload catalog</button>
+            <p id="catalog-status" role="status"></p>
+          </form>
+          <details id="catalog-details" hidden><summary id="catalog-count"></summary><ul id="catalog-list"></ul></details>
+        </div>
+        <div class="panel">
+          <h3>Test a catalog reply</h3>
+          <form id="test">
+            <label>Customer question <input name="question" required maxlength="300" placeholder="Show me the Linen Shirt"></label>
+            <button class="button outline">Test reply <span aria-hidden="true">→</span></button>
+            <div id="answer" role="status" hidden></div>
+          </form>
+          <p id="connection" class="connection"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<footer class="wrap">Replyloom <span>WhatsApp automation preview</span></footer>
+</body>
+</html>
