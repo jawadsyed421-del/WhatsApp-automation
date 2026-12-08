@@ -1,0 +1,19 @@
+{
+  "framework": null,
+  "buildCommand": "node build.mjs",
+  "outputDirectory": "dist",
+  "rewrites": [
+    {
+      "source": "/api/:group/:name",
+      "destination": "/api/gateway?__replyloom_route=/api/:group/:name"
+    },
+    {
+      "source": "/api/:name",
+      "destination": "/api/gateway?__replyloom_route=/api/:name"
+    },
+    {
+      "source": "/webhooks/whatsapp",
+      "destination": "/api/gateway?__replyloom_route=/webhooks/whatsapp"
+    }
+  ]
+}

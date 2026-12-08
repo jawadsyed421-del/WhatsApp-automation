@@ -154,3 +154,9 @@ footer span { color: var(--muted); font-weight: 400; }
   .demo-scroll[data-scroll-demo]::after { display: block; height: clamp(360px, 65vh, 670px); content: ""; }
   .demo-scroll[data-scroll-demo] .hero { position: sticky; top: var(--demo-sticky-top, 0px); }
 }
+
+
+.usage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; }
+.usage-grid div { padding: 12px; border-radius: 10px; background: var(--paper); }
+.usage-grid dt { color: var(--muted); font-size: 13px; }
+.usage-grid dd { margin: 4px 0 0; font: 32px/1 var(--display); }

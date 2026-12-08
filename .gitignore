@@ -1,3 +1,5 @@
 replyloom.sqlite*
 .env
 replyloom-whatsapp.key
+dist/
+.vercel/

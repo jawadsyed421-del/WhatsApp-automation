@@ -6,8 +6,10 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { catalogReply, parseCatalog } from './catalog.mjs'
 
-const db = new DatabaseSync(process.env.REPLYLOOM_DB || fileURLToPath(new URL('replyloom.sqlite', import.meta.url)))
-db.exec(`
+import { supabase } from './supabase.mjs'
+
+const db = supabase || process.env.VERCEL ? null : new DatabaseSync(process.env.REPLYLOOM_DB || fileURLToPath(new URL('replyloom.sqlite', import.meta.url)))
+db?.exec(`
   PRAGMA foreign_keys = ON;
   CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, email TEXT UNIQUE, password TEXT,
     profile TEXT NOT NULL DEFAULT '{}', catalog TEXT NOT NULL DEFAULT '[]');
@@ -38,6 +40,7 @@ async function connectionKey() {
     if (!/^[a-f0-9]{64}$/i.test(configured)) fail(503, 'WhatsApp credential storage is misconfigured.')
     return Buffer.from(configured, 'hex')
   }
+  if (process.env.VERCEL) fail(503, 'Set the WhatsApp encryption key in the deployment environment.')
   try {
     return await readFile(keyFile)
   } catch (error) {
@@ -94,6 +97,10 @@ async function connectWhatsApp(request, response, account) {
     fail(409, 'That phone number is already connected to another workspace.')
   }
   const encrypted = await sealToken(token, account.id, phone)
+  if (supabase) {
+    await supabase.saveConnection({ account: account.id, phone, display_phone: data.display_phone_number, verified_name: data.verified_name || '', secret: encrypted })
+    return json(response, 200, await workspace(account))
+  }
   const saved = db.prepare(`
     INSERT OR IGNORE INTO whatsapp_connections (account, phone, display_phone, verified_name, secret) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(account) DO UPDATE SET phone=excluded.phone, display_phone=excluded.display_phone,
@@ -101,7 +108,7 @@ async function connectWhatsApp(request, response, account) {
     WHERE NOT EXISTS (SELECT 1 FROM whatsapp_connections WHERE phone=excluded.phone AND account<>excluded.account)
   `).run(account.id, phone, data.display_phone_number, data.verified_name || '', encrypted)
   if (!saved.changes) fail(409, 'That phone number is already connected to another workspace.')
-  json(response, 200, workspace(account))
+  json(response, 200, await workspace(account))
 }
 
 function json(response, status, data, headers = {}) {
@@ -136,21 +143,28 @@ async function readJson(request) {
 
 const tokenFrom = request => request.headers.cookie?.match(/(?:^|; )replyloom=([a-f0-9]{64})(?:;|$)/)?.[1]
 const cookie = (token, age) => 'replyloom=' + token + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + age +
-  (process.env.REPLYLOOM_SECURE_COOKIE === '1' ? '; Secure' : '')
+  (process.env.VERCEL || process.env.REPLYLOOM_SECURE_COOKIE === '1' ? '; Secure' : '')
 
-function accountFor(request) {
+async function accountFor(request) {
   const token = tokenFrom(request)
   if (!token) return undefined
+  if (supabase) return supabase.sessionAccount(hash(token))
   return db.prepare('SELECT accounts.* FROM sessions JOIN accounts ON accounts.id = sessions.account WHERE token = ? AND expires > ?')
     .get(hash(token), Date.now())
 }
 
-function workspace(account) {
-  const whatsapp = db.prepare('SELECT phone, display_phone AS displayPhone, verified_name AS verifiedName FROM whatsapp_connections WHERE account = ?').get(account.id)
+function businessData(account) {
+  return supabase ? { profile: account.profile, catalog: account.catalog } : {
+    profile: JSON.parse(account.profile), catalog: JSON.parse(account.catalog),
+  }
+}
+
+async function workspace(account) {
+  const whatsapp = supabase ? await supabase.connection('account', account.id, 'phone,displayPhone:display_phone,verifiedName:verified_name') : db.prepare('SELECT phone, display_phone AS displayPhone, verified_name AS verifiedName FROM whatsapp_connections WHERE account = ?').get(account.id)
   return {
     email: account.email,
-    profile: JSON.parse(account.profile),
-    catalog: JSON.parse(account.catalog),
+    ...businessData(account),
+    admin: supabase ? await supabase.isAdmin(account.id) : false,
     whatsapp: whatsapp || null,
     webhookConfigured: Boolean(process.env.WHATSAPP_APP_SECRET && process.env.WHATSAPP_VERIFY_TOKEN),
     live: Boolean(graphVersion && process.env.WHATSAPP_APP_SECRET && Object.values(connections).some(item => item.email === account.email && item.token)),
@@ -165,10 +179,13 @@ async function signIn(request, response, signup) {
     typeof password !== 'string' || password.length < 8 || password.length > 128) {
     fail(400, 'Enter a valid email and a password with 8–128 characters.')
   }
-  let account = db.prepare('SELECT * FROM accounts WHERE email = ?').get(email)
-  if (signup) {
-    const business = typeof body.business === 'string' ? body.business.trim() : ''
-    if (!business || business.length > 80) fail(400, 'Enter a business name of up to 80 characters.')
+  const business = typeof body.business === 'string' ? body.business.trim() : ''
+  if (signup && (!business || business.length > 80)) fail(400, 'Enter a business name of up to 80 characters.')
+  let account
+  if (supabase) {
+    account = await supabase.authenticate(email, password, signup, business)
+    if (!account) return json(response, 202, { confirmationRequired: true })
+  } else if (signup) {
     const salt = randomBytes(16).toString('hex')
     const key = await derive(password, salt, 64)
     const inserted = db.prepare('INSERT OR IGNORE INTO accounts (email, password, profile) VALUES (?, ?, ?)')
@@ -176,16 +193,22 @@ async function signIn(request, response, signup) {
     if (!inserted.changes) fail(409, 'That email already has an account. Sign in to continue.')
     account = db.prepare('SELECT * FROM accounts WHERE id = ?').get(inserted.lastInsertRowid)
   } else {
+    account = db.prepare('SELECT * FROM accounts WHERE email = ?').get(email)
     const [salt, digest] = (account?.password || '0'.repeat(32) + ':' + '0'.repeat(128)).split(':')
     const key = await derive(password, salt, 64)
     if (!timingSafeEqual(key, Buffer.from(digest, 'hex')) || !account) fail(401, 'That email and password did not match.')
   }
   const token = randomBytes(32).toString('hex')
   const previous = tokenFrom(request)
-  if (previous) db.prepare('DELETE FROM sessions WHERE token = ?').run(hash(previous))
-  db.prepare('DELETE FROM sessions WHERE expires <= ?').run(Date.now())
-  db.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run(hash(token), account.id, Date.now() + lifetime * 1000)
-  json(response, 200, workspace(account), { 'Set-Cookie': cookie(token, lifetime) })
+  if (supabase) {
+    if (previous) await supabase.removeSession(hash(previous))
+    await supabase.createSession(hash(token), account.id, Date.now() + lifetime * 1000)
+  } else {
+    if (previous) db.prepare('DELETE FROM sessions WHERE token = ?').run(hash(previous))
+    db.prepare('DELETE FROM sessions WHERE expires <= ?').run(Date.now())
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run(hash(token), account.id, Date.now() + lifetime * 1000)
+  }
+  json(response, 200, await workspace(account), { 'Set-Cookie': cookie(token, lifetime) })
 }
 
 async function webhook(request, response, url) {
@@ -210,11 +233,12 @@ async function webhook(request, response, url) {
       const value = change.value
       const phone = value?.metadata?.phone_number_id
       if (!/^\d+$/.test(phone || '')) continue
-      const savedConnection = db.prepare('SELECT * FROM whatsapp_connections WHERE phone = ?').get(phone)
+      const savedConnection = supabase ? await supabase.connection('phone', phone) : db.prepare('SELECT * FROM whatsapp_connections WHERE phone = ?').get(phone)
       const legacyConnection = Object.hasOwn(connections, phone) ? connections[phone] : null
-      const account = savedConnection
-        ? db.prepare('SELECT * FROM accounts WHERE id = ?').get(savedConnection.account)
-        : legacyConnection && db.prepare('SELECT * FROM accounts WHERE email = ?').get(legacyConnection.email)
+      if (!savedConnection && !legacyConnection) continue
+      const field = savedConnection ? 'id' : 'email'
+      const lookup = savedConnection ? savedConnection.account : legacyConnection.email
+      const account = supabase ? await supabase.account(field, lookup) : db.prepare('SELECT * FROM accounts WHERE ' + field + ' = ?').get(lookup)
       if (!account) continue
       const token = savedConnection ? await openToken(savedConnection) : legacyConnection.token
       if (!token) continue
@@ -223,9 +247,11 @@ async function webhook(request, response, url) {
           typeof message.text?.body !== 'string') continue
         const age = Date.now() / 1000 - Number(message.timestamp)
         if (!Number.isFinite(age) || age < -60 || age >= 86400) continue
-        const claimed = db.prepare("INSERT OR IGNORE INTO deliveries VALUES (?, ?, 'pending')").run(phone, message.id)
-        if (!claimed.changes) continue
-        const reply = catalogReply(message.text.body, workspace(account))
+        const claimed = supabase ? await supabase.claimDelivery(phone, message.id)
+          : db.prepare("INSERT OR IGNORE INTO deliveries VALUES (?, ?, 'pending')").run(phone, message.id).changes
+        if (!claimed) continue
+        const reply = catalogReply(message.text.body, businessData(account))
+        let state = 'unconfirmed'
         try {
           const payment = reply.paymentUrl ? '\nPayment link: ' + reply.paymentUrl : ''
           const body = reply.text.slice(0, 1024 - payment.length) + payment
@@ -239,21 +265,23 @@ async function webhook(request, response, url) {
             signal: AbortSignal.timeout(8000),
           })
           await result.body?.cancel()
-          db.prepare('UPDATE deliveries SET state = ? WHERE phone = ? AND message = ?')
-            .run(result.ok ? 'sent' : 'failed', phone, message.id)
+          state = result.ok ? 'sent' : 'failed'
         } catch {
-          db.prepare("UPDATE deliveries SET state = 'unconfirmed' WHERE phone = ? AND message = ?").run(phone, message.id)
+          // The provider might have accepted the message before the request failed.
         }
+        if (supabase) await supabase.recordDelivery(phone, message.id, state)
+        else db.prepare('UPDATE deliveries SET state = ? WHERE phone = ? AND message = ?').run(state, phone, message.id)
       }
     }
   }
   json(response, 200, { received: true })
 }
 
-createServer(async (request, response) => {
+export async function handleRequest(request, response, routedPath) {
   try {
     const url = new URL(request.url, 'http://localhost')
-    const path = url.pathname
+    const path = routedPath || url.pathname
+    if (process.env.VERCEL && !supabase) fail(503, 'Configure the Supabase environment variables in Vercel and redeploy.')
     if (path === '/webhooks/whatsapp') return await webhook(request, response, url)
     const route = routes.get(path)
     if (request.method === 'GET' && route) {
@@ -270,22 +298,28 @@ createServer(async (request, response) => {
       return await signIn(request, response, path === '/api/signup')
     }
     if (request.method === 'GET' && path === '/api/workspace') {
-      const account = accountFor(request)
-      return json(response, 200, account ? workspace(account) : null)
+      const account = await accountFor(request)
+      return json(response, 200, account ? await workspace(account) : null)
     }
-    const account = accountFor(request)
+    const account = await accountFor(request)
     if (path.startsWith('/api/') && !account) fail(401, 'Sign in to open your workspace.')
 
+    if (request.method === 'GET' && path === '/api/admin/usage') {
+      if (!supabase || !await supabase.isAdmin(account.id)) fail(403, 'Admin access is required.')
+      return json(response, 200, await supabase.usage())
+    }
     if (request.method === 'POST' && path === '/api/signout') {
-      db.prepare('DELETE FROM sessions WHERE token = ?').run(hash(tokenFrom(request)))
+      if (supabase) await supabase.removeSession(hash(tokenFrom(request)))
+      else db.prepare('DELETE FROM sessions WHERE token = ?').run(hash(tokenFrom(request)))
       return json(response, 200, {}, { 'Set-Cookie': cookie('', 0) })
     }
     if (request.method === 'POST' && path === '/api/whatsapp/connect') {
       return await connectWhatsApp(request, response, account)
     }
     if (request.method === 'POST' && path === '/api/whatsapp/disconnect') {
-      db.prepare('DELETE FROM whatsapp_connections WHERE account = ?').run(account.id)
-      return json(response, 200, workspace(account))
+      if (supabase) await supabase.removeConnection(account.id)
+      else db.prepare('DELETE FROM whatsapp_connections WHERE account = ?').run(account.id)
+      return json(response, 200, await workspace(account))
     }
     if (request.method === 'POST' && path === '/api/profile') {
       const body = await readJson(request)
@@ -294,24 +328,30 @@ createServer(async (request, response) => {
         profile[key] = typeof body?.[key] === 'string' ? body[key].trim().slice(0, limit) : ''
       }
       if (!profile.business) fail(400, 'Enter your business name.')
-      db.prepare('UPDATE accounts SET profile = ? WHERE id = ?').run(JSON.stringify(profile), account.id)
+      if (supabase) await supabase.saveProfile(account.id, profile)
+      else db.prepare('UPDATE accounts SET profile = ? WHERE id = ?').run(JSON.stringify(profile), account.id)
       return json(response, 200, { profile })
     }
     if (request.method === 'POST' && path === '/api/catalog') {
       if (!request.headers['content-type']?.startsWith('text/csv')) fail(415, 'Choose a CSV catalog.')
       const parsed = parseCatalog((await readBody(request)).toString())
       if (parsed.errors.length) return json(response, 400, { error: parsed.errors.join(' ') })
-      db.prepare('UPDATE accounts SET catalog = ? WHERE id = ?').run(JSON.stringify(parsed.products), account.id)
+      if (supabase) await supabase.saveCatalog(account.id, parsed.products)
+      else db.prepare('UPDATE accounts SET catalog = ? WHERE id = ?').run(JSON.stringify(parsed.products), account.id)
       return json(response, 200, { catalog: parsed.products })
     }
     if (request.method === 'POST' && path === '/api/test') {
       const { question } = await readJson(request) || {}
       if (typeof question !== 'string' || !question.trim() || question.length > 300) fail(400, 'Enter a question of up to 300 characters.')
-      return json(response, 200, catalogReply(question, workspace(account)))
+      return json(response, 200, catalogReply(question, businessData(account)))
     }
     fail(404, 'Page unavailable.')
   } catch (error) {
     if (!error.status) console.error(error.message)
     if (!response.headersSent) json(response, error.status || 500, { error: error.status ? error.message : 'Something went wrong. Try again.' })
   }
-}).listen(port, '127.0.0.1', () => console.log('http://127.0.0.1:' + port))
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  createServer(handleRequest).listen(port, '127.0.0.1', () => console.log('http://127.0.0.1:' + port))
+}

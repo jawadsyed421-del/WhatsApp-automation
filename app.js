@@ -101,8 +101,12 @@ async function api(path, method = 'GET', data) {
     options.body = csv ? data : JSON.stringify(data)
   }
   const response = await fetch('/api/' + path, options)
-  const value = await response.json()
-  if (!response.ok) throw new Error(value.error)
+  const isJson = response.headers.get('content-type')?.includes('application/json')
+  const value = isJson ? await response.json().catch(() => undefined) : undefined
+  if (value === undefined) {
+    throw new Error('Replyloom’s backend returned an unexpected response (HTTP ' + response.status + '). Check the deployment and try again.')
+  }
+  if (!response.ok) throw new Error(value?.error || 'The request failed. Try again.')
   return value
 }
 
@@ -130,8 +134,43 @@ function renderWhatsApp(workspace) {
     : workspace?.live ? 'This workspace has a server-managed WhatsApp connection.' : 'No WhatsApp number connected.'
 }
 
+const adminUsage = document.querySelector('#admin-usage')
+const usageButton = document.querySelector('#refresh-usage')
+const usageStatus = document.querySelector('#usage-status')
+const usageValues = {
+  registered: document.querySelector('#usage-registered'),
+  active7d: document.querySelector('#usage-active'),
+  connected: document.querySelector('#usage-connected'),
+}
+
+async function refreshUsage() {
+  const workspace = currentWorkspace
+  if (!workspace?.admin) return
+  usageButton.disabled = true
+  usageStatus.textContent = 'Loading counts…'
+  try {
+    const counts = await api('admin/usage')
+    if (currentWorkspace !== workspace) return
+    for (const [key, value] of Object.entries(usageValues)) {
+      value.textContent = Number(counts[key]).toLocaleString()
+    }
+    usageStatus.textContent = 'Counts updated.'
+  } catch (error) {
+    if (currentWorkspace === workspace) usageStatus.textContent = error.message
+  } finally {
+    if (currentWorkspace === workspace) usageButton.disabled = false
+  }
+}
+
+usageButton.addEventListener('click', refreshUsage)
+
 function renderWorkspace(workspace) {
   currentWorkspace = workspace
+  adminUsage.hidden = !workspace?.admin
+  usageStatus.textContent = ''
+  usageButton.disabled = false
+  for (const value of Object.values(usageValues)) value.textContent = '—'
+  if (workspace?.admin) refreshUsage()
   const signedIn = Boolean(workspace)
   document.querySelector('#auth').hidden = signedIn
   document.querySelector('#owner').hidden = !signedIn
@@ -195,6 +234,10 @@ function bindForm(form, status, action) {
 bindForm(authForm, document.querySelector('#auth-status'), async fields => {
   const workspace = await api(location.hash === '#signin' ? 'signin' : 'signup', 'POST', fields)
   authForm.reset()
+  if (workspace.confirmationRequired) {
+    document.querySelector('#auth-status').textContent = 'Check your email for the confirmation link. Then sign in.'
+    return
+  }
   renderWorkspace(workspace)
   location.hash = 'setup'
 })

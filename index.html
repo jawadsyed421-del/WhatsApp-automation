@@ -77,6 +77,16 @@
       <div id="owner" class="owner-stack" hidden>
         <div class="owner-bar"><span id="owner-email"></span><button class="button outline" type="button" id="signout">Sign out</button></div>
         <p id="account-status" role="status"></p>
+        <section class="panel" id="admin-usage" hidden aria-labelledby="admin-title">
+          <h3 id="admin-title">Platform usage</h3>
+          <dl class="usage-grid">
+            <div><dt>Verified accounts</dt><dd id="usage-registered">—</dd></div>
+            <div><dt>Active in the last 7 days</dt><dd id="usage-active">—</dd></div>
+            <div><dt>WhatsApp connections</dt><dd id="usage-connected">—</dd></div>
+          </dl>
+          <button class="button outline" type="button" id="refresh-usage">Refresh counts</button>
+          <p id="usage-status" role="status"></p>
+        </section>
         <div class="panel" id="whatsapp">
           <h3>Connect WhatsApp</h3>
           <p>Add your business number to WhatsApp Cloud API in your Meta account, then enter the credentials from WhatsApp API Setup.</p>
