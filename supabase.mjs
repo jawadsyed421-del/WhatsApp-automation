@@ -47,10 +47,17 @@ const insert = (table, body, onConflict, resolution = 'ignore') =>
     method: 'POST', body, prefer: onConflict ? 'resolution=' + resolution + '-duplicates,return=representation' : 'return=minimal',
   })
 
-async function authenticate(email, password, signup, business) {
-  if (signup) await query('replyloom_accounts', { select: 'id', limit: 0 })
+async function authenticate(email, password, signup, profile) {
+  if (signup) {
+    const { response, data } = await call('/auth/v1/settings', { auth: true })
+    if (!response.ok) throw serviceError(503, 'Supabase sign-up settings could not be checked. Try again shortly.')
+    if (data?.mailer_autoconfirm !== true) {
+      throw serviceError(503, 'Instant sign-up is unavailable. The project owner needs to turn off Confirm email in Supabase.')
+    }
+    await query('replyloom_accounts', { select: 'id', limit: 0 })
+  }
   const route = signup ? '/auth/v1/signup' : '/auth/v1/token?grant_type=password'
-  const body = signup ? { email, password, data: { business } } : { email, password }
+  const body = signup ? { email, password, data: profile } : { email, password }
   const { response, data } = await call(route, { method: 'POST', body, auth: true })
   if (!response.ok) {
     if (response.status === 429) throw serviceError(429, 'Too many attempts. Please try again shortly.')
@@ -64,11 +71,18 @@ async function authenticate(email, password, signup, business) {
     }
     throw serviceError(401, 'That email and password did not match.')
   }
-  if (signup && !data?.access_token) return null
+  if (signup && !data?.access_token) throw serviceError(503, 'Supabase did not start a session. Check that Confirm email is off.')
   const user = data?.user
   if (!user?.id || !user.email) throw serviceError(503, 'Supabase did not return a valid account.')
   const name = typeof user.user_metadata?.business === 'string' ? user.user_metadata.business.slice(0, 80) : ''
-  await insert('replyloom_accounts', { id: user.id, email: user.email.toLowerCase(), profile: { business: name || business || 'My business' } }, 'id')
+  const phone = user.user_metadata?.businessPhone
+  await insert('replyloom_accounts', {
+    id: user.id, email: user.email.toLowerCase(),
+    profile: {
+      business: name || profile.business || 'My business',
+      businessPhone: typeof phone === 'string' && /^\+?\d{7,15}$/.test(phone) ? phone : profile.businessPhone,
+    },
+  }, 'id')
   return supabase.account('id', user.id)
 }
 

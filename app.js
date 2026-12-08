@@ -205,6 +205,8 @@ function showAuthFromHash() {
   const business = authForm.elements.business
   document.querySelector('#auth-business').hidden = signin
   business.disabled = signin
+  document.querySelector('#auth-business-phone').hidden = signin
+  authForm.elements.businessPhone.disabled = signin
   document.querySelector('#choose-signin').setAttribute('aria-current', signin ? 'true' : 'false')
   document.querySelector('#choose-signup').setAttribute('aria-current', signin ? 'false' : 'true')
   document.querySelector('#auth-title').textContent = signin ? 'Sign in to Replyloom' : 'Create your account'
@@ -234,10 +236,6 @@ function bindForm(form, status, action) {
 bindForm(authForm, document.querySelector('#auth-status'), async fields => {
   const workspace = await api(location.hash === '#signin' ? 'signin' : 'signup', 'POST', fields)
   authForm.reset()
-  if (workspace.confirmationRequired) {
-    document.querySelector('#auth-status').textContent = 'Check your email for the confirmation link. Then sign in.'
-    return
-  }
   renderWorkspace(workspace)
   location.hash = 'setup'
 })

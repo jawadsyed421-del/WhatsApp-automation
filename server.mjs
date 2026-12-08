@@ -171,6 +171,12 @@ async function workspace(account) {
   }
 }
 
+function normalizeBusinessPhone(value) {
+  if (typeof value !== 'string' || value.length > 40) return ''
+  const phone = value.trim().replace(/[ ().-]/g, '')
+  return /^\+?\d{7,15}$/.test(phone) ? phone : ''
+}
+
 async function signIn(request, response, signup) {
   const body = await readJson(request)
   const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : ''
@@ -181,15 +187,16 @@ async function signIn(request, response, signup) {
   }
   const business = typeof body.business === 'string' ? body.business.trim() : ''
   if (signup && (!business || business.length > 80)) fail(400, 'Enter a business name of up to 80 characters.')
+  const businessPhone = signup ? normalizeBusinessPhone(body.businessPhone) : ''
+  if (signup && !businessPhone) fail(400, 'Enter a valid business phone number, including the area or country code.')
   let account
   if (supabase) {
-    account = await supabase.authenticate(email, password, signup, business)
-    if (!account) return json(response, 202, { confirmationRequired: true })
+    account = await supabase.authenticate(email, password, signup, { business, businessPhone })
   } else if (signup) {
     const salt = randomBytes(16).toString('hex')
     const key = await derive(password, salt, 64)
     const inserted = db.prepare('INSERT OR IGNORE INTO accounts (email, password, profile) VALUES (?, ?, ?)')
-      .run(email, salt + ':' + key.toString('hex'), JSON.stringify({ business }))
+      .run(email, salt + ':' + key.toString('hex'), JSON.stringify({ business, businessPhone }))
     if (!inserted.changes) fail(409, 'That email already has an account. Sign in to continue.')
     account = db.prepare('SELECT * FROM accounts WHERE id = ?').get(inserted.lastInsertRowid)
   } else {
@@ -328,6 +335,15 @@ export async function handleRequest(request, response, routedPath) {
         profile[key] = typeof body?.[key] === 'string' ? body[key].trim().slice(0, limit) : ''
       }
       if (!profile.business) fail(400, 'Enter your business name.')
+      const providedPhone = body?.businessPhone
+      if (providedPhone === undefined) {
+        profile.businessPhone = businessData(account).profile.businessPhone || ''
+      } else {
+        profile.businessPhone = normalizeBusinessPhone(providedPhone)
+        if (!profile.businessPhone && (typeof providedPhone !== 'string' || providedPhone.trim())) {
+          fail(400, 'Enter a valid business phone number.')
+        }
+      }
       if (supabase) await supabase.saveProfile(account.id, profile)
       else db.prepare('UPDATE accounts SET profile = ? WHERE id = ?').run(JSON.stringify(profile), account.id)
       return json(response, 200, { profile })

@@ -14,17 +14,17 @@ Use a public HTTPS product photo URL and the checkout URL issued by your payment
 
 1. Create a dedicated Supabase project. Run the SQL in `supabase/migrations/202612070001_replyloom.sql` in its SQL Editor.
 2. Copy `.env.example` to `.env` and fill in the project URL, publishable key, and server-only secret key. Keep `.env` private. For WhatsApp token storage across deployments, set a stable 64-character hexadecimal `REPLYLOOM_WHATSAPP_KEY`.
-3. Enable the email provider in Supabase Auth. Set the Auth Site URL to the app URL so confirmation links redirect there. Configure SMTP when onboarding real customers.
-4. Start with `node --env-file=.env server.mjs`. Shop owners create accounts through the existing sign-up screen. With email confirmation enabled, owners confirm their address before signing in.
-5. To grant an admin access, have them sign up and confirm their email. Then run the following in the Supabase SQL Editor after replacing the sample address. The dashboard appears in their workspace.
+3. In Supabase Authentication, enable the Email provider and turn off **Confirm email**. Replyloom uses this setting for instant sign-up. Configure the Auth Site URL for other Auth flows.
+4. Start with `node --env-file=.env server.mjs`. Shop owners enter a business name, business phone number, email, and password. A successful signup opens the workspace immediately. The phone number is stored in the business profile.
+5. To grant an admin access, have them sign up, verify their identity separately, and copy their User UID from Supabase Authentication. Then run the following in the Supabase SQL Editor after replacing the sample UUID. The dashboard appears in their workspace.
 
 ```sql
 insert into public.replyloom_admins (account)
-select id from auth.users where email = 'your-admin@example.com' and email_confirmed_at is not null
+values ('00000000-0000-0000-0000-000000000000')
 on conflict do nothing;
 ```
 
-The dashboard counts verified accounts, workspaces used within the last seven days, and saved WhatsApp connections. Workspace data is accessed only through the app server. Supabase mode starts with a separate data store, and existing SQLite preview accounts remain local. Running without Supabase variables uses the local SQLite preview.
+The dashboard counts registered accounts eligible for sign-in, workspaces used within the last seven days, and saved WhatsApp connections. Workspace data is accessed only through the app server. Supabase mode starts with a separate data store, and existing SQLite preview accounts remain local. Running without Supabase variables uses the local SQLite preview.
 
 ## WhatsApp Cloud API
 

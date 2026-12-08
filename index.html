@@ -68,6 +68,7 @@
         <h3 id="auth-title">Create your account</h3>
         <form id="auth-form">
           <label id="auth-business">Business name <input name="business" autocomplete="organization" maxlength="80" required></label>
+          <label id="auth-business-phone">Business phone number <input type="tel" name="businessPhone" autocomplete="tel" maxlength="40" required></label>
           <label>Email <input type="email" name="email" autocomplete="email" maxlength="254" required></label>
           <label>Password <input type="password" name="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
           <button class="button primary" id="auth-submit">Create account</button>
@@ -80,7 +81,7 @@
         <section class="panel" id="admin-usage" hidden aria-labelledby="admin-title">
           <h3 id="admin-title">Platform usage</h3>
           <dl class="usage-grid">
-            <div><dt>Verified accounts</dt><dd id="usage-registered">—</dd></div>
+            <div><dt>Registered accounts</dt><dd id="usage-registered">—</dd></div>
             <div><dt>Active in the last 7 days</dt><dd id="usage-active">—</dd></div>
             <div><dt>WhatsApp connections</dt><dd id="usage-connected">—</dd></div>
           </dl>
@@ -103,6 +104,7 @@
           <h3>Business details</h3>
           <form id="profile">
             <label>Business name <input name="business" maxlength="80" required></label>
+            <label>Business phone number <input type="tel" name="businessPhone" autocomplete="tel" maxlength="40"></label>
             <label>What does your business do? <textarea name="brief" maxlength="400"></textarea></label>
             <div class="fields"><label>Featured product <input name="product" maxlength="80"></label><label>Featured price with currency <input name="price" maxlength="40"></label></div>
             <label>Delivery or pickup details <input name="delivery" maxlength="200"></label>
