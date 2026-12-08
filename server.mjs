@@ -70,45 +70,110 @@ async function openToken(connection) {
   return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8')
 }
 
-async function connectWhatsApp(request, response, account) {
-  const body = await readJson(request)
-  const phone = typeof body?.phone === 'string' ? body.phone.trim() : ''
-  const token = typeof body?.token === 'string' ? body.token.trim() : ''
-  if (!/^\d{5,30}$/.test(phone) || !/^[a-zA-Z0-9._|~-]{20,4096}$/.test(token)) {
-    fail(400, 'Enter the numeric Phone Number ID and a valid Meta access token.')
+function whatsappSignupConfig() {
+  const appId = process.env.WHATSAPP_APP_ID
+  const configId = process.env.WHATSAPP_SIGNUP_CONFIG_ID
+  if (!/^\d+$/.test(appId || '') || !/^\d+$/.test(configId || '') || !/^v\d+\.\d+$/.test(graphVersion) ||
+      !process.env.WHATSAPP_APP_SECRET || !process.env.WHATSAPP_VERIFY_TOKEN ||
+      (process.env.VERCEL && !/^[a-f0-9]{64}$/i.test(process.env.REPLYLOOM_WHATSAPP_KEY || ''))) return null
+  return { appId, configId, graphVersion }
+}
+
+async function metaRequest(path, { query, token, method = 'GET', body, errorMessage } = {}) {
+  const url = new URL('https://graph.facebook.com/' + graphVersion + '/' + path)
+  url.search = new URLSearchParams(query).toString()
+  const headers = {}
+  if (token) {
+    headers.Authorization = 'Bearer ' + token
+    url.searchParams.set('appsecret_proof', createHmac('sha256', process.env.WHATSAPP_APP_SECRET).update(token).digest('hex'))
   }
-  if (!/^v\d+\.\d+$/.test(graphVersion)) fail(503, 'The Meta API version is misconfigured.')
-  let result
+  if (body) headers['Content-Type'] = 'application/json'
+  let response
   try {
-    result = await fetch('https://graph.facebook.com/' + graphVersion + '/' + phone + '?fields=id,display_phone_number,verified_name', {
-      headers: { Authorization: 'Bearer ' + token },
-      redirect: 'error',
-      signal: AbortSignal.timeout(8000),
-    })
+    response = await fetch(url, { method, headers, body: body && JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(8000) })
   } catch {
-    fail(502, 'Could not reach Meta to verify the credentials. Try again.')
+    fail(502, 'Could not reach Meta. Try connecting again.')
   }
-  const data = await result.json().catch(() => null)
-  if (result.status === 429 || result.status >= 500) fail(502, 'Meta verification is temporarily unavailable. Try again.')
-  if (!result.ok || data?.id !== phone || typeof data.display_phone_number !== 'string') {
-    fail(400, 'Meta could not verify this number. Check the Phone Number ID, token permissions, and token expiry.')
+  const data = await response.json().catch(() => null)
+  if (response.status >= 500 || response.status === 429) fail(502, 'Meta is temporarily unavailable. Try connecting again.')
+  if (!response.ok || !data || data.error) fail(400, errorMessage || 'Meta could not complete the connection.')
+  return data
+}
+
+async function connectWhatsApp(request, response, account) {
+  const config = whatsappSignupConfig()
+  if (!config) fail(503, 'WhatsApp onboarding is awaiting platform setup.')
+  const body = await readJson(request)
+  const { code, waba, phone } = body || {}
+  const isId = value => typeof value === 'string' && /^\d{5,30}$/.test(value)
+  if (typeof code !== 'string' || !/^[\w.-]{10,4096}$/.test(code) || !isId(waba) || !isId(phone)) {
+    fail(400, 'Meta did not return a complete connection. Select your number and finish setup in Meta.')
   }
-  if (Object.hasOwn(connections, phone) && connections[phone].email !== account.email) {
-    fail(409, 'That phone number is already connected to another workspace.')
+
+  const existing = supabase ? await supabase.connection('phone', phone) :
+    db.prepare('SELECT account FROM whatsapp_connections WHERE phone = ?').get(phone)
+  if ((existing && existing.account !== account.id) ||
+    (Object.hasOwn(connections, phone) && connections[phone].email !== account.email)) {
+    fail(409, 'That number is already connected to another workspace.')
   }
+
+  const exchange = await metaRequest('oauth/access_token', {
+    query: { client_id: config.appId, client_secret: process.env.WHATSAPP_APP_SECRET, code },
+    errorMessage: 'Meta did not accept this authorization. Open Connect with Meta and try again.',
+  })
+  const token = exchange.access_token
+  if (typeof token !== 'string' || !token) fail(400, 'Meta did not grant Replyloom access.')
+
+  let cursor
+  let matched = false
+  for (let page = 0; page < 10; page += 1) {
+    const numbers = await metaRequest(waba + '/phone_numbers', {
+      query: { fields: 'id', limit: '100', ...(cursor ? { after: cursor } : {}) }, token,
+      errorMessage: 'Meta did not grant access to the selected WhatsApp account.',
+    })
+    matched = Array.isArray(numbers.data) && numbers.data.some(number => number.id === phone)
+    cursor = numbers.paging?.next && numbers.paging.cursors?.after
+    if (matched || !cursor) break
+  }
+  if (!matched) fail(400, 'Meta could not verify that the selected number belongs to this WhatsApp account.')
+
+  const details = await metaRequest(phone, {
+    query: { fields: 'id,display_phone_number,verified_name,status,is_on_biz_app' }, token,
+  })
+  if (details.id !== phone || typeof details.display_phone_number !== 'string') fail(400, 'Meta did not return the selected business number.')
+  if (details.is_on_biz_app === true) {
+    fail(400, 'This connection does not yet support numbers shared with the WhatsApp Business mobile app.')
+  }
+
   const encrypted = await sealToken(token, account.id, phone)
-  if (supabase) {
-    await supabase.saveConnection({ account: account.id, phone, display_phone: data.display_phone_number, verified_name: data.verified_name || '', secret: encrypted })
-    return json(response, 200, await workspace(account))
+  const subscription = await metaRequest(waba + '/subscribed_apps', {
+    method: 'POST', token, errorMessage: 'Meta could not subscribe Replyloom to messages for this account.',
+  })
+  if (subscription.success !== true) fail(400, 'Meta did not confirm the message subscription.')
+  if (details.status !== 'CONNECTED') {
+    const digest = createHmac('sha256', await connectionKey()).update('whatsapp-registration:' + phone).digest()
+    const pin = String(digest.readUInt32BE() % 1_000_000).padStart(6, '0')
+    const registration = await metaRequest(phone + '/register', {
+      method: 'POST', token, body: { messaging_product: 'whatsapp', pin },
+      errorMessage: 'Meta could not register this number. Check its status in WhatsApp Manager and try again.',
+    })
+    if (registration.success !== true) fail(400, 'Meta did not confirm phone number registration.')
   }
-  const saved = db.prepare(`
-    INSERT OR IGNORE INTO whatsapp_connections (account, phone, display_phone, verified_name, secret) VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(account) DO UPDATE SET phone=excluded.phone, display_phone=excluded.display_phone,
-      verified_name=excluded.verified_name, secret=excluded.secret
-    WHERE NOT EXISTS (SELECT 1 FROM whatsapp_connections WHERE phone=excluded.phone AND account<>excluded.account)
-  `).run(account.id, phone, data.display_phone_number, data.verified_name || '', encrypted)
-  if (!saved.changes) fail(409, 'That phone number is already connected to another workspace.')
-  json(response, 200, await workspace(account))
+
+  const displayPhone = details.display_phone_number
+  const name = details.verified_name || ''
+  if (supabase) {
+    await supabase.saveConnection({ account: account.id, phone, display_phone: displayPhone, verified_name: name, secret: encrypted })
+  } else {
+    const saved = db.prepare(`
+      INSERT OR IGNORE INTO whatsapp_connections (account, phone, display_phone, verified_name, secret) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(account) DO UPDATE SET phone=excluded.phone, display_phone=excluded.display_phone,
+        verified_name=excluded.verified_name, secret=excluded.secret
+      WHERE NOT EXISTS (SELECT 1 FROM whatsapp_connections WHERE phone=excluded.phone AND account<>excluded.account)
+    `).run(account.id, phone, displayPhone, name, encrypted)
+    if (!saved.changes) fail(409, 'That number is already connected to another workspace.')
+  }
+  return json(response, 200, await workspace(account))
 }
 
 function json(response, status, data, headers = {}) {
@@ -166,6 +231,7 @@ async function workspace(account) {
     ...businessData(account),
     admin: supabase ? await supabase.isAdmin(account.id) : false,
     whatsapp: whatsapp || null,
+    whatsappSignup: whatsappSignupConfig(),
     webhookConfigured: Boolean(process.env.WHATSAPP_APP_SECRET && process.env.WHATSAPP_VERIFY_TOKEN),
     live: Boolean(graphVersion && process.env.WHATSAPP_APP_SECRET && Object.values(connections).some(item => item.email === account.email && item.token)),
   }
@@ -265,7 +331,9 @@ async function webhook(request, response, url) {
           const media = reply.imageUrl
             ? { type: 'image', image: { link: reply.imageUrl, caption: body } }
             : { type: 'text', text: { body } }
-          const result = await fetch('https://graph.facebook.com/' + graphVersion + '/' + phone + '/messages', {
+          const endpoint = new URL('https://graph.facebook.com/' + graphVersion + '/' + phone + '/messages')
+          endpoint.searchParams.set('appsecret_proof', createHmac('sha256', secret).update(token).digest('hex'))
+          const result = await fetch(endpoint, {
             method: 'POST',
             headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
             body: JSON.stringify({ messaging_product: 'whatsapp', to: message.from, ...media }),

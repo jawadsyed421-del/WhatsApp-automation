@@ -90,13 +90,12 @@
         </section>
         <div class="panel" id="whatsapp">
           <h3>Connect WhatsApp</h3>
-          <p>Add your business number to WhatsApp Cloud API in your Meta account, then enter the credentials from WhatsApp API Setup.</p>
-          <form id="whatsapp-form">
-            <label>Meta Phone Number ID <input name="phone" inputmode="numeric" pattern="[0-9]{5,30}" maxlength="30" required></label>
-            <label>Meta access token <input name="token" type="password" autocomplete="off" maxlength="4096" required></label>
-            <button class="button primary">Verify and save</button>
-            <button class="button outline" type="button" id="disconnect-whatsapp" hidden>Disconnect</button>
-          </form>
+          <p>Choose your business number in Meta and allow Replyloom to answer WhatsApp messages.</p>
+          <p id="whatsapp-number" hidden></p>
+          <div class="catalog-tools">
+            <button class="button primary" type="button" id="connect-whatsapp" disabled>Connect with Meta</button>
+            <button class="button outline" type="button" id="disconnect-whatsapp" hidden>Disconnect from Replyloom</button>
+          </div>
           <p id="whatsapp-state" class="connection"></p>
           <p id="whatsapp-status" role="status"></p>
         </div>

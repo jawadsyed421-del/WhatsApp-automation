@@ -84,7 +84,7 @@ configureDemo()
 
 const authForm = document.querySelector('#auth-form')
 const profileForm = document.querySelector('#profile')
-const whatsappForm = document.querySelector('#whatsapp-form')
+const connectWhatsApp = document.querySelector('#connect-whatsapp')
 const whatsappStatus = document.querySelector('#whatsapp-status')
 const disconnectWhatsApp = document.querySelector('#disconnect-whatsapp')
 const catalogForm = document.querySelector('#catalog')
@@ -122,16 +122,112 @@ function renderCatalog(products) {
   testForm.elements.question.placeholder = products.length ? 'Show me the ' + products[0].name : 'Show me the Linen Shirt'
 }
 
+let metaSdk
+
+function loadMetaSdk(config) {
+  if (metaSdk) return metaSdk
+  metaSdk = new Promise((resolve, reject) => {
+    const script = document.createElement('script')
+    script.src = 'https://connect.facebook.net/en_US/sdk.js'
+    script.async = true
+    script.crossOrigin = 'anonymous'
+    window.fbAsyncInit = () => {
+      try {
+        window.FB.init({ appId: config.appId, version: config.graphVersion })
+        resolve()
+      } catch {
+        reject(new Error('Meta sign-in could not start. Refresh the page and try again.'))
+      }
+    }
+    script.onerror = () => reject(new Error('Meta sign-in could not load. Refresh the page and try again.'))
+    document.head.append(script)
+  })
+  return metaSdk
+}
+
 function renderWhatsApp(workspace) {
   const whatsapp = workspace?.whatsapp
-  whatsappForm.reset()
-  whatsappForm.elements.phone.value = whatsapp?.phone || ''
+  const config = workspace?.whatsappSignup
+  const number = document.querySelector('#whatsapp-number')
+  const businessPhone = workspace?.profile.businessPhone
+  number.hidden = !businessPhone || Boolean(whatsapp)
+  number.textContent = businessPhone ? 'Business number on file: ' + businessPhone : ''
   disconnectWhatsApp.hidden = !whatsapp
+  connectWhatsApp.textContent = whatsapp ? 'Reconnect with Meta' : 'Connect with Meta'
+  connectWhatsApp.disabled = true
   const state = document.querySelector('#whatsapp-state')
+  const pending = !config ? 'WhatsApp setup is awaiting platform configuration.'
+    : location.protocol !== 'https:' ? 'Connect from the secure HTTPS deployment.'
+    : 'No WhatsApp number connected.'
   state.textContent = whatsapp
-    ? 'Verified with Meta: ' + [whatsapp.verifiedName, whatsapp.displayPhone].filter(Boolean).join(' · ') +
-      (workspace.webhookConfigured ? '. Live replies require an active Meta webhook subscription.' : '. Live replies need Replyloom’s public HTTPS webhook.')
-    : workspace?.live ? 'This workspace has a server-managed WhatsApp connection.' : 'No WhatsApp number connected.'
+    ? 'Saved WhatsApp number: ' + [whatsapp.verifiedName, whatsapp.displayPhone].filter(Boolean).join(' · ')
+    : workspace?.live ? 'This workspace has a server-managed WhatsApp connection.' : pending
+  if (!config || location.protocol !== 'https:') return
+  loadMetaSdk(config).then(() => {
+    if (currentWorkspace === workspace) connectWhatsApp.disabled = false
+  }).catch(error => {
+    if (currentWorkspace === workspace) whatsappStatus.textContent = error.message
+  })
+}
+
+function authorizeWhatsApp(config) {
+  return new Promise((resolve, reject) => {
+    let code
+    let selection
+    let finishTimeout
+    let settled = false
+    const expires = setTimeout(() => finish(new Error('Meta setup timed out. Try again.')), 10 * 60 * 1000)
+
+    function finish(error) {
+      if (settled) return
+      settled = true
+      clearTimeout(expires)
+      clearTimeout(finishTimeout)
+      removeEventListener('message', onMessage)
+      if (error) reject(error)
+      else resolve({ code, ...selection })
+    }
+
+    function onMessage(event) {
+      if (!['https://www.facebook.com', 'https://web.facebook.com', 'https://business.facebook.com', 'https://facebook.com'].includes(event.origin)) return
+      let message
+      try {
+        message = typeof event.data === 'string' ? JSON.parse(event.data) : event.data
+      } catch {
+        return
+      }
+      if (message?.type !== 'WA_EMBEDDED_SIGNUP') return
+      if (message.event === 'CANCEL' || message.event === 'ERROR') {
+        finish(new Error('Meta setup did not finish. You can try again.'))
+        return
+      }
+      if (message.event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING') {
+        finish(new Error('This connection does not yet support numbers shared with the WhatsApp Business mobile app.'))
+        return
+      }
+      if (message.event !== 'FINISH' && message.event !== 'FINISH_GRANT_ONLY_API_ACCESS') return
+      const { waba_id: waba, phone_number_id: phone } = message.data || {}
+      if (!waba || !phone) return
+      selection = { waba: String(waba), phone: String(phone) }
+      if (code) finish()
+    }
+
+    addEventListener('message', onMessage)
+    try {
+      window.FB.login(response => {
+        if (settled) return
+        code = response?.authResponse?.code
+        if (!code) finish(new Error('Meta authorization was cancelled. You can try again.'))
+        else if (selection) finish()
+        else finishTimeout = setTimeout(() => finish(new Error('Meta did not return a number. Select a business number and finish setup.')), 5000)
+      }, {
+        config_id: config.configId, response_type: 'code', override_default_response_type: true,
+        extras: { setup: {} },
+      })
+    } catch {
+      finish(new Error('Meta sign-in could not open. Try again.'))
+    }
+  })
 }
 
 const adminUsage = document.querySelector('#admin-usage')
@@ -254,14 +350,28 @@ document.querySelector('#signout').addEventListener('click', async event => {
   }
 })
 
-bindForm(whatsappForm, whatsappStatus, async fields => {
+connectWhatsApp.addEventListener('click', async () => {
+  const workspace = currentWorkspace
+  if (!workspace?.whatsappSignup) return
+  connectWhatsApp.disabled = true
+  disconnectWhatsApp.disabled = true
+  whatsappStatus.textContent = 'Complete the setup in Meta.'
   try {
-    const workspace = await api('whatsapp/connect', 'POST', fields)
-    Object.assign(currentWorkspace, workspace)
+    const authorization = await authorizeWhatsApp(workspace.whatsappSignup)
+    if (currentWorkspace !== workspace) return
+    whatsappStatus.textContent = 'Verifying and connecting your number…'
+    const updated = await api('whatsapp/connect', 'POST', authorization)
+    if (currentWorkspace !== workspace) return
+    Object.assign(workspace, updated)
     renderWhatsApp(workspace)
-    whatsappStatus.textContent = 'WhatsApp credentials verified and saved.'
+    whatsappStatus.textContent = 'Number connected. Send it a WhatsApp message from another phone to test replies.'
+  } catch (error) {
+    if (currentWorkspace === workspace) whatsappStatus.textContent = error.message
   } finally {
-    whatsappForm.elements.token.value = ''
+    if (currentWorkspace === workspace) {
+      connectWhatsApp.disabled = false
+      disconnectWhatsApp.disabled = false
+    }
   }
 })
 
@@ -270,8 +380,8 @@ disconnectWhatsApp.addEventListener('click', async () => {
   try {
     const workspace = await api('whatsapp/disconnect', 'POST', {})
     Object.assign(currentWorkspace, workspace)
-    renderWhatsApp(workspace)
-    whatsappStatus.textContent = 'Saved WhatsApp credentials removed.'
+    renderWhatsApp(currentWorkspace)
+    whatsappStatus.textContent = 'WhatsApp replies stopped for this workspace.'
   } catch (error) {
     whatsappStatus.textContent = error.message
   } finally {
@@ -282,6 +392,8 @@ disconnectWhatsApp.addEventListener('click', async () => {
 bindForm(profileForm, document.querySelector('#saved'), async fields => {
   const { profile } = await api('profile', 'POST', fields)
   currentWorkspace.profile = profile
+  document.querySelector('#whatsapp-number').textContent = profile.businessPhone ? 'Business number on file: ' + profile.businessPhone : ''
+  document.querySelector('#whatsapp-number').hidden = !profile.businessPhone || Boolean(currentWorkspace.whatsapp)
   document.querySelector('#workspace-title').textContent = profile.business
   document.querySelector('#saved').textContent = 'Business details saved.'
 })

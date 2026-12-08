@@ -26,19 +26,22 @@ on conflict do nothing;
 
 The dashboard counts registered accounts eligible for sign-in, workspaces used within the last seven days, and saved WhatsApp connections. Workspace data is accessed only through the app server. Supabase mode starts with a separate data store, and existing SQLite preview accounts remain local. Running without Supabase variables uses the local SQLite preview.
 
-## WhatsApp Cloud API
+## WhatsApp Embedded Signup
 
-In the workspace, use **Connect WhatsApp** to enter your Meta Cloud API Phone Number ID and access token. The token needs access to that phone number and messaging permission to send replies. Replyloom checks the number against Meta, encrypts the token, and displays only the verified number and name.
+Customers open **Connect with Meta**, choose or add their business number, and authorize Replyloom in Meta. Replyloom exchanges Meta’s short-lived code for a business token on the server, verifies the selected number, subscribes to its message events, and stores the token encrypted. Existing connections remain usable. Disconnect stops automated replies for the workspace; access can also be removed in Meta.
 
-The local preview stores its encryption key in `replyloom-whatsapp.key`. Keep that file private and preserve it with the local database. Deployments can supply a stable 64-character hexadecimal key through `REPLYLOOM_WHATSAPP_KEY`.
+Before enabling the button on the HTTPS deployment:
 
-For live replies, the platform operator must set `WHATSAPP_APP_SECRET` and `WHATSAPP_VERIFY_TOKEN` for the receiving Meta app. Expose only `/webhooks/whatsapp` to Meta over public HTTPS and subscribe the receiving app to the connected WhatsApp Business Account’s message events. A successful number lookup does not verify webhook delivery or sending permissions. `WHATSAPP_GRAPH_VERSION` overrides the default Graph API version.
+1. Set up your Meta app for WhatsApp Embedded Signup as a Tech Provider. Create a Facebook Login for Business configuration and request the relevant WhatsApp permissions and Advanced Access for customer accounts.
+2. Add the HTTPS app origin under the Meta login configuration’s allowed domains and redirect settings. Configure the app webhook at `https://your-domain/webhooks/whatsapp` and subscribe to message and account updates.
+3. Set `WHATSAPP_APP_ID`, `WHATSAPP_SIGNUP_CONFIG_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, and a stable 64-character hexadecimal `REPLYLOOM_WHATSAPP_KEY` on the deployment. Use the secret and configuration from the same Meta app.
+4. Open the HTTPS site with a Meta app-role account first. Complete setup and send a message to the business number from a different number to verify live replies.
 
-Existing server-managed `WHATSAPP_CONNECTIONS` mappings remain supported. Remove a server-managed mapping in the deployment configuration to stop that route.
+The connection currently covers Cloud API numbers. Onboarding a number shared with the WhatsApp Business mobile app requires Meta Coexistence and its additional synchronization workflow. Configure the Meta flow for Cloud API onboarding.
 
-The webhook uses the same catalog reply logic as the test chat. Incoming text messages that name a catalog item can receive its photo and a caption with the payment link. The catalog links to an existing checkout. Delivery results are recorded in the configured database. Ambiguous provider timeouts are recorded without automatically resending.
+For local credential storage, the server can create `replyloom-whatsapp.key`. Keep that file private and preserve it with the local database. Existing server-managed `WHATSAPP_CONNECTIONS` mappings remain supported.
 
-Meta reference: https://www.postman.com/meta/whatsapp-business-platform/request/li0unxe/get-phone-number-by-id
+Meta reference: https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/implementation
 
 ## Vercel
 
